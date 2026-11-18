@@ -16,9 +16,12 @@
 #include "mainlog.h"
 #include "maindispmanx.h"
 #include <stdatomic.h>
+#define MAX_FF_X_SPEED 5
 
 #define acquire(m) while (atomic_flag_test_and_set(m))
 #define release(m) atomic_flag_clear(m)
+
+int play_state = 0;
 
 void retro_set_led_state(int led, int state) {
     rt_log("LED: %d %d\n", led, state);
@@ -53,8 +56,15 @@ void alsa_init(int fq) {
     }
 }
 uint32_t tmp_audio_buffer[4096];
-void alsa_write(const int16_t *buffer, int len) {
+void alsa_write(int16_t *buffer, int len) {
     snd_pcm_sframes_t f1 = -1,f2=-1;
+    if (play_state == 2) {
+        len /= MAX_FF_X_SPEED;
+        for (int i = 1; i < len; i++) {
+            buffer[i * 2] = buffer[i * 2 * MAX_FF_X_SPEED];
+            buffer[i * 2 + 1] = buffer[i * 2 * MAX_FF_X_SPEED + 1];
+        }
+    }
     int64_t t0 = timestamp();
     if (!alsa) {
         rt_log("audio frame without alsa (%d)\n", len);
@@ -217,6 +227,20 @@ bool retro_environment(unsigned int cmd, void *data) {
             }
             return true;
         }
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: {
+            const struct retro_core_options_v2_intl *option2i = data;
+            const struct retro_core_options_v2 *option2 = option2i->us;
+            const struct retro_core_option_v2_definition *option = option2->definitions;
+
+            rt_log("ENV: RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2\n");
+            for(; option->key; option++) {
+                  core_options[num_core_options].key = strdup(option->key);
+                  core_options[num_core_options].value = option->default_value ? strdup(option->default_value) : 0;
+                  num_core_options++;
+                rt_log("ENV: VAR%d '%s' = '%s'\n", num_core_options, option->key, option->default_value);
+            }
+            return true;
+        }
         case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: {
             const struct retro_controller_info *info = data;
             rt_log("ENV: RETRO_ENVIRONMENT_SET_CONTROLLER_INFO\n");
@@ -260,7 +284,7 @@ bool retro_environment(unsigned int cmd, void *data) {
         }
         case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: {
             const struct retro_disk_control_callback *disk_ctrl = data;
-            rt_log("ENV: RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE %p\n", disk_ctrl->get_num_images);
+            rt_log("ENV: RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE %p\n", disk_ctrl ? disk_ctrl->get_num_images : NULL);
             return true;
         }
         case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS: {
@@ -346,6 +370,26 @@ bool retro_environment(unsigned int cmd, void *data) {
                 rt_log("ENV: RETRO_ENVIRONMENT_GET_VARIABLE %s = %s\n", var->key, var->value);
                 return false;
             }
+            if (!strcmp(var->key, "hatari_tosimage")) {
+                var->value = "./tos.img";
+                return true;
+            }
+            if (!strcmp(var->key, "hatari_machinetype")) {
+                var->value = "ST";
+                return true;
+            }
+            if (!strcmp(var->key, "hatari_writeprotect_floppy")) {
+                var->value = "off";
+                return true;
+            }
+            if (!strcmp(var->key, "hatari_writeprotect_hd")) {
+                var->value = "off";
+                return true;
+            }
+            if (!strcmp(var->key, "hatari_boot_hd")) {
+                var->value = "off";
+                return true;
+            }
             var->value = get_option(var->key);
 //            rt_log("ENV: RETRO_ENVIRONMENT_GET_VARIABLE %s = %s\n", var->key, var->value);
             return true;
@@ -420,6 +464,11 @@ bool retro_environment(unsigned int cmd, void *data) {
             core_needs_reset = 1;
             return true;
         }
+        case RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY: {
+            const unsigned *latency = data;
+            rt_log("RETRO_ENVIRONMENT_SET_MINIMUM_AUDIO_LATENCY = %d\n", *latency);
+            return true;
+        }
     }
     rt_log("ENV: unkown cmd %d\n", cmd & 255);
 //    exit(0);
@@ -461,7 +510,7 @@ void retro_video_refresh(const void *data, unsigned int w, unsigned int h, size_
     }
     acquire(&last_frame->mutex);
     int t = 0;
-    if (frame_sync) for (t = 0; last_frame->id && t < 25; t++) {
+    if (frame_sync && play_state != 2) for (t = 0; last_frame->id && t < 25; t++) {
         release(&last_frame->mutex);
         usleep(1000);
         acquire(&last_frame->mutex);
@@ -497,7 +546,7 @@ size_t retro_audio_sample_batch(const int16_t *data, size_t frames) {
 //    rt_log("AUD: batch %d samples\n", frames);
     alsa_write(data, frames);
     //printf("%d %d\n", (int)data[0], (int)data[1]);
-    return 0;
+    return frames;
 }
 void retro_input_poll(void) {
 //    rt_log("INP: poll\n");
@@ -715,7 +764,6 @@ int load_game(const char *path) {
     return 0;
 }
 int comm_socket = -1;
-int play_state = 0;
 void setnonblocking(int sock) {
     int opt;
 
@@ -752,6 +800,8 @@ void read_comm() {
             play_state = 0;
         } else if (msg_type == START_GAME) {
             play_state = 1;
+        } else if (msg_type == FF_GAME) {
+            play_state = 2;
         } else if (msg_type == QUIT_CORE) {
             done = 1;
         } else if (msg_type == SYNC_ON) {
@@ -843,7 +893,12 @@ struct core_info {
     { "mame2000", "/opt/retropie/libretrocores/lr-mame2000/mame2000_libretro.so", dry_run_frames : 3 },
     { "mama2003plus", "/opt/retropie/libretrocores/lr-mame2003-plus/mame2003_plus_libretro.so", dry_run_frames : 3 },
     { "mame2010", "/opt/retropie/libretrocores/lr-mame2010/mame2010_libretro.so", dry_run_frames : 3 },
-    { "dosbox", "./dosbox_pure_libretro.so", dry_run_frames : 1, skip_frames : 2 },
+    { "dosbox", "/opt/retropie/libretrocores/lr-dosbox-pure/dosbox_pure_libretro.so", dry_run_frames : 1, skip_frames : 2 },
+    { "st", "/opt/retropie/libretrocores/lr-hatari/hatari_libretro.so"},
+    { "wswan", "/opt/retropie/libretrocores/lr-beetle-wswan/mednafen_wswan_libretro.so" },
+    { "msx", "/opt/retropie/libretrocores/lr-fmsx/fmsx_libretro.so" },
+    { "pce", "/opt/retropie/libretrocores/lr-beetle-pce/mednafen_pce_libretro.so" },
+    { "hatari", "/opt/retropie/libretrocores/lr-hatari/hatari_libretro.so" },
     // more: lynx atarist g&w wanderswan (color) pokemonmini dosbox
     { 0 },
 };
@@ -942,7 +997,8 @@ int main(int argc, char** argv) {
         int64_t now = timestamp();
         int64_t d = now - s;
         emu_time += d;
-        if (frame_time_ms > d && !frame_sync) usleep(frame_time_ms - d);
+        if (play_state == 2) frame_time_ms /= MAX_FF_X_SPEED;
+        if (frame_time_ms > d && !(frame_sync && play_state != 2)) usleep(frame_time_ms - d);
         int64_t elapsed = now - t0;
         if (play_state &&  elapsed > 1000000) {
             float aspect = last_frame->aspect;

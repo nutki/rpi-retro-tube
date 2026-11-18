@@ -243,6 +243,7 @@ void update_workers() {
         }
     }
 }
+static int ff_state = 0;
 int main() {
     rt_log_init(' ');
     signal(SIGTERM, term);
@@ -265,6 +266,7 @@ int main() {
             current_content_idx = ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) ? current_content_idx + num_content - 1 : current_content_idx + 1;
             current_content_idx %= num_content;
             update_workers();
+            ff_state = 0;
             for (int i = 0; i < num_content; i++) if (list[i].worker) {
                 core_message(list[i].worker, i == current_content_idx ? START_GAME : PAUSE_GAME);
                 animate_set_pos(&list[i].anim, -180 + (i - current_content_idx) * 250, 0, i == current_content_idx ? 0xC0 : 0x80, 0);
@@ -279,6 +281,10 @@ int main() {
             }
             if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_Y)) {
                 core_message_save_state(list[current_content_idx].worker, SAVE_STATE_ID_TITLE);
+            }
+            if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_R2)) {
+                ff_state = !ff_state;
+                core_message(list[current_content_idx].worker, ff_state ? FF_GAME : START_GAME);
             }
         }
         if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_A)) {
