@@ -899,6 +899,9 @@ struct core_info {
     { "msx", "/opt/retropie/libretrocores/lr-fmsx/fmsx_libretro.so" },
     { "pce", "/opt/retropie/libretrocores/lr-beetle-pce/mednafen_pce_libretro.so" },
     { "hatari", "/opt/retropie/libretrocores/lr-hatari/hatari_libretro.so" },
+    { "gw", "/opt/retropie/libretrocores/lr-gw/gw_libretro.so" },
+    { "lynx", "/opt/retropie/libretrocores/lr-beetle-lynx/mednafen_lynx_libretro.so" },
+    { "pmini", "/opt/retropie/libretrocores/lr-pokemini/pokemini_libretro.so" },
     // more: lynx atarist g&w wanderswan (color) pokemonmini dosbox
     { 0 },
 };
