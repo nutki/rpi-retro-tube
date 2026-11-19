@@ -183,12 +183,15 @@ int load_content_queue() {
         int len = strlen(line);
         if (line[len - 1] == '\n') line[--len] = 0;
         if (!len || *line == '#') continue;
+        int single = *line == '!';
         char *s = strchr(line, ' ');
         if (s) *s++ = 0;
-        list[i].core = strdup(line);
+        if (single) i = 0;
+        list[i].core = strdup(line + single);
         list[i].filename = s ? strdup(s) : 0;
         list[i].label = content_get_label(&list[i]);
         printf("<%s> <%s>\n", line, s);
+        if (single) return 1;
         i++;
     }
     return i;
