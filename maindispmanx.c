@@ -63,7 +63,6 @@ struct frame_element {
   int w, h, pitch, mode;
   float aspect;
   int x, y, zoom;
-  int time_us;
   int used;
   int layer;
   int plane_index;
@@ -127,7 +126,7 @@ static int filter_support_logged;
 static int screenX, screenY;
 // static int screenAspectX = 4, screenAspectY = 3;
 static int screenAspectX = 16, screenAspectY = 9;
-static double screenScale = 3;
+static double screenScale = 1.5;
 
 static int drm_ioctl(unsigned long request, void *arg) {
   return drmIoctl(drm_fd, request, arg);
@@ -168,8 +167,7 @@ void dispmanx_set_pos(struct frame_element *fe, int dx, int dy, int zoom) {
 
 static int apply_zoom(const struct frame_element *fe, int value) {
   int zoom = fe->zoom;
-  if (fe->h > (fe->time_us < 19000 ? 240 : 288))
-    zoom /= 2;
+  if (fe->h > 288) zoom /= 2;
   return (int)((int64_t)value * zoom >> 8);
 }
 
@@ -1052,7 +1050,6 @@ void dispmanx_update_frame(struct frame_element *fe, struct video_frame *frame,
   fe->aspect = frame->aspect
                    ? frame->aspect
                    : (frame->h ? (float)frame->w / frame->h : 1);
-  fe->time_us = frame->time_us;
   if (dimensions_changed)
     fe->surface_dirty = 1;
   fe->frame_dirty = 1;
