@@ -902,6 +902,7 @@ struct core_info {
     { "gw", "/opt/retropie/libretrocores/lr-gw/gw_libretro.so" },
     { "lynx", "/opt/retropie/libretrocores/lr-beetle-lynx/mednafen_lynx_libretro.so" },
     { "pmini", "/opt/retropie/libretrocores/lr-pokemini/pokemini_libretro.so" },
+    { "neogeo", "/opt/retropie/libretrocores/lr-fbneo/fbneo_libretro.so" },
     // more: lynx atarist g&w wanderswan (color) pokemonmini dosbox
     { 0 },
 };
