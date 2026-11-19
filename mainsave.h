@@ -1,0 +1,9 @@
+#ifndef MAINSAVE_H
+#define MAINSAVE_H
+#include <stdint.h>
+void set_sate_state_name_prefix(const char *prefix);
+const char *get_save_state_name(int id);
+void save_state(struct retro_core *core, int id, struct video_frame *last_frame, uint8_t *frame_data);
+int load_state_1(int id, struct video_frame *last_frame, uint8_t *frame_data);
+void load_state_2(struct retro_core *core);
+#endif

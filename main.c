@@ -5,21 +5,15 @@
 #include "libretro.h"
 #include <stdarg.h>
 #include <signal.h>
-#include <assert.h>
 #include <sys/types.h>
-#include <sys/stat.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <sys/prctl.h>
-#include "lz4.h"
 #include "main.h"
 #include "mainlog.h"
-#include "maindispmanx.h"
+#include "mainsave.h"
 #include <stdatomic.h>
 #define MAX_FF_X_SPEED 5
-
-#define acquire(m) while (atomic_flag_test_and_set(m))
-#define release(m) atomic_flag_clear(m)
 
 int play_state = 0;
 
@@ -489,7 +483,6 @@ int video_frame_drops = 0;
 int64_t video_wait;
 void retro_video_refresh(const void *data, unsigned int w, unsigned int h, size_t pitch) {
     uint64_t t0 = timestamp();
-    static int frame = 0;
     if (dry_run) return;
     if (skip_frames) {
         skip_frames--;
@@ -503,8 +496,7 @@ void retro_video_refresh(const void *data, unsigned int w, unsigned int h, size_
             break;
         }
     }
-    // if (frame < 10 || frame % 100 == 0) rt_log("VID%d: %d x %d pitch %d par %.3f -> %.3f\n", frame, w, h, pitch, rsavi.geometry.aspect_ratio * h / w, par_override);
-    frame++;
+    frame_cnt++;
     if (!data) {
         return;
     }
@@ -521,8 +513,7 @@ void retro_video_refresh(const void *data, unsigned int w, unsigned int h, size_
     last_frame->pitch = pitch;
     last_frame->aspect = par_override ? par_override * w / h : rsavi.geometry.aspect_ratio;
     last_frame->fmt = pixel_format;
-    last_frame->time_us = (int)(1000000/(rsavi.timing.fps ? rsavi.timing.fps : 1));
-    last_frame->id = ++frame_cnt;
+    last_frame->id = 1;
     memcpy(shared_mem->frame_data, data, h * pitch);
     release(&last_frame->mutex);
     video_wait += timestamp() - t0;
@@ -576,36 +567,7 @@ int16_t retro_input_state(unsigned int port, unsigned int device, unsigned int i
     }
     return 0;
 }
-struct retro_core {
-    void *handle;
-    struct retro_system_info rsi;
-    void (*retro_set_environment)(retro_environment_t);
-    void (*retro_set_video_refresh)(retro_video_refresh_t);
-    void (*retro_set_audio_sample)(retro_audio_sample_t);
-    void (*retro_set_audio_sample_batch)(retro_audio_sample_batch_t);
-    void (*retro_set_input_poll)(retro_input_poll_t);
-    void (*retro_set_input_state)(retro_input_state_t);
-    void (*retro_init)(void);
-    void (*retro_deinit)(void);
-    unsigned (*retro_api_version)(void);
-    void (*retro_get_system_info)(struct retro_system_info *info);
-    void (*retro_get_system_av_info)(struct retro_system_av_info *info);
-    void (*retro_set_controller_port_device)(unsigned port, unsigned device);
-    void (*retro_reset)(void);
-    void (*retro_run)(void);
-    size_t (*retro_serialize_size)(void);
-    bool (*retro_serialize)(void *data, size_t size);
-    bool (*retro_unserialize)(const void *data, size_t size);
-    void (*retro_cheat_reset)(void);
-    void (*retro_cheat_set)(unsigned index, bool enabled, const char *code);
-    bool (*retro_load_game)(const struct retro_game_info *game);
-    bool (*retro_load_game_special)(unsigned game_type, const struct retro_game_info *info, size_t num_info);
-    void (*retro_unload_game)(void);
-    unsigned (*retro_get_region)(void);
-    void *(*retro_get_memory_data)(unsigned id);
-    size_t (*retro_get_memory_size)(unsigned id);
-} core;
-
+struct retro_core core;
 int load_core(struct retro_core *core, const char *lib_file_path) {
 //    core->handle = dlmopen(LM_ID_NEWLM, lib_file_path, RTLD_LAZY|RTLD_LOCAL);
     core->handle = dlopen(lib_file_path, RTLD_LAZY|RTLD_LOCAL);
@@ -646,91 +608,7 @@ int load_core(struct retro_core *core, const char *lib_file_path) {
     return 0;
 }
 
-
-
-char state[1024*1024*20];
 char game_data[1024*1024*20];
-struct game_state {
-    struct state_header {
-        int32_t w, h, pitch, fmt;
-        float aspect;
-        int32_t state_data_size;
-        int32_t screen_data_size;
-    } header;
-    char screen[1024*1024*10];
-    char state[1024*1024*20];
-} game_state;
-char state_tmp[1024*1024*10];
-char state_name_prefix[FILENAME_MAX], state_name[FILENAME_MAX + 12];
-void set_sate_state_name_prefix(const char *prefix) {
-    strcpy(state_name_prefix, prefix);
-}
-const char *get_save_state_name(int id) {
-    if (id == SAVE_STATE_ID_AUTO)
-        snprintf(state_name, sizeof(state_name) - 1, "%s.save.rtube", state_name_prefix);
-    else if (id == SAVE_STATE_ID_TITLE)
-        snprintf(state_name, sizeof(state_name) - 1, "%s.init.rtube", state_name_prefix);
-    else
-        snprintf(state_name, sizeof(state_name) - 1, "%s.%04x.rtube", state_name_prefix, id);
-    return state_name;
-}
-void save_state(int id) {
-    game_state.header.aspect = last_frame->aspect;
-    game_state.header.w = last_frame->w;
-    game_state.header.h = last_frame->h;
-    game_state.header.pitch = last_frame->pitch;
-    game_state.header.fmt = last_frame->fmt;
-    game_state.header.screen_data_size = last_frame->h * last_frame->pitch;
-    game_state.header.state_data_size = core.retro_serialize_size();
-    int csize = LZ4_compress_default((void *)shared_mem->frame_data, game_state.screen, game_state.header.screen_data_size, sizeof(game_state.screen));
-    rt_log("compressed state size %d => %d\n", game_state.header.screen_data_size, csize);
-    game_state.header.screen_data_size = csize;
-    core.retro_serialize(state_tmp, game_state.header.state_data_size);
-    rt_log("state serialized (size = %d)\n", game_state.header.state_data_size);
-    int csize2 = LZ4_compress_default(state_tmp, game_state.state, game_state.header.state_data_size, sizeof(game_state.state));
-    rt_log("compressed state to %d\n", csize2);
-    game_state.header.state_data_size = csize2;
-    int fd = open(get_save_state_name(id), O_WRONLY | O_CREAT, 0666);
-    if (fd < 0) return;
-    write(fd, &game_state.header, sizeof(struct state_header));
-    write(fd, game_state.screen, game_state.header.screen_data_size);
-    write(fd, game_state.state, game_state.header.state_data_size);
-    rt_log("state written to file\n");
-}
-void load_state_1(int id, int with_screenshot) {
-    int fd = open(get_save_state_name(id), O_RDONLY);
-    if (fd < 0) return;
-    rt_log("state loading start 1\n");
-    read(fd, &game_state.header, sizeof(struct state_header));
-    if (with_screenshot) {
-        read(fd, state_tmp, game_state.header.screen_data_size);
-        LZ4_decompress_safe(state_tmp, game_state.screen, game_state.header.screen_data_size, sizeof(game_state.screen));
-
-        rt_log("state loading start 2\n");
-        acquire(&last_frame->mutex);
-        last_frame->w = game_state.header.w;
-        last_frame->h = game_state.header.h;
-        last_frame->pitch = game_state.header.pitch;
-        last_frame->aspect = game_state.header.aspect;
-        last_frame->fmt = game_state.header.fmt;
-        last_frame->time_us = 1000000;
-        last_frame->id = ++frame_cnt;
-        memcpy(shared_mem->frame_data, game_state.screen, last_frame->h * last_frame->pitch);
-        release(&last_frame->mutex);
-    } else {
-        lseek(fd, game_state.header.screen_data_size, SEEK_CUR);
-    }
-    rt_log("state loading start 3\n");
-    read(fd, state_tmp, game_state.header.state_data_size);
-    int dsize2 = LZ4_decompress_safe(state_tmp, game_state.state, game_state.header.state_data_size, sizeof(game_state.state));
-    game_state.header.state_data_size = dsize2;
-    rt_log("state loaded (size = %d)\n", game_state.header.state_data_size);
-}
-void load_state_2() {
-    if (!game_state.header.state_data_size) return;
-    core.retro_unserialize(game_state.state, game_state.header.state_data_size);
-    rt_log("state loaded 2 (size = %d)\n", game_state.header.state_data_size);
-}
 int load_game(const char *path) {
     struct retro_game_info game;
     bool result;
@@ -812,11 +690,11 @@ void read_comm() {
             rt_log("frame sync OFF\n");
         } else if (msg_type == LOAD_STATE) {
             struct message_save_state *msg = (void*)buf;
-            load_state_1(msg->id, 0);
-            load_state_2();
+            load_state_1(msg->id, 0, 0);
+            load_state_2(&core);
         } else if (msg_type == SAVE_STATE) {
             struct message_save_state *msg = (void*)buf;
-            save_state(msg->id);
+            save_state(&core, msg->id, last_frame, shared_mem->frame_data);
         } else if (msg_type == RESET_GAME) {
             core.retro_reset();
         } else {
@@ -955,7 +833,7 @@ int main(int argc, char** argv) {
         snprintf(tmp, sizeof(tmp) - 1, "./nocontent-%s", argv[1]);
         set_sate_state_name_prefix(tmp);
     }
-    load_state_1(SAVE_STATE_ID_AUTO, 1);
+    int has_state_data = load_state_1(SAVE_STATE_ID_AUTO, last_frame, shared_mem->frame_data);
     rt_log("save preloaded\n");
 
     int res = load_core(&core, cname);
@@ -973,14 +851,14 @@ int main(int argc, char** argv) {
 
     if (load_game(path) < 0) return -1;
 
-    if (game_state.header.state_data_size && dry_run_frames) {
+    if (has_state_data && dry_run_frames) {
         dry_run = 1;
         for (int i = 0; i < dry_run_frames; i++) {
             core.retro_run();
         }
         dry_run = 0;
     }
-    load_state_2();
+    load_state_2(&core);
 
     int frames = 0;
     int64_t t0 = timestamp();
@@ -1028,7 +906,7 @@ int main(int argc, char** argv) {
     }
     rt_log("core run\n");
 
-    if (frames) save_state(SAVE_STATE_ID_AUTO);
+    if (frames) save_state(&core, SAVE_STATE_ID_AUTO, last_frame, shared_mem->frame_data);
 
     core.retro_unload_game();
     rt_log("game unloaded\n");

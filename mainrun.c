@@ -61,9 +61,6 @@ void animate_next_frame(struct animation *a, struct frame_element *g, struct cor
     a->frame++;
 }
 
-#define acquire(m) while (atomic_flag_test_and_set(m))
-#define release(m) atomic_flag_clear(m)
-
 struct core_worker *core_start(char *id, char *content) {
     int s[2];
     if (socketpair(AF_LOCAL, SOCK_DGRAM, 0, s) < 0) {
