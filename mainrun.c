@@ -10,7 +10,6 @@
 #include "main.h"
 #include "mainlog.h"
 #include "maindispmanx.h"
-#include "mainsdtvmode.h"
 
 struct core_worker {
     int comm_socket;
