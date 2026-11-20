@@ -53,24 +53,21 @@ enum rt_controls {
 };
 
 enum rt_message_type {
-    LOAD_GAME = 1, // + path
+    LOAD_GAME = 1,
     START_GAME,
     PAUSE_GAME,
     LOAD_STATE,
+    PREVIEW_STATE,
+    DELETE_STATE,
     QUIT_CORE,
-    SAVE_STATE, // + save state path
+    SAVE_STATE,
     UNLOAD_GAME,
     FF_GAME,
-    INPUT_DATA, // + events uint32
-    KEYBOARD_DATA, // 320/8 = 40b or events uint32[]
-    VIDEO_OUT, // uint32[]
-    AUDIO_OUT,
     OPTION_SET, // char*[]
     SYNC_ON,
     SYNC_OFF,
     RESET_GAME,
-
-    OPTION_DESC = 1,
+    OPTION_DESC,
 };
 
 struct video_frame {

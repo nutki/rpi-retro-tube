@@ -668,6 +668,8 @@ void emit_key_events() {
         keyboardstate[i] = shared_mem->keyboard_state[i];
     }
 }
+int playtime_s;
+int preview_save_pos = -1;
 void read_comm() {
     if (comm_socket == -1) return;
     setnonblocking(comm_socket);
@@ -689,12 +691,30 @@ void read_comm() {
             frame_sync = 0;
             rt_log("frame sync OFF\n");
         } else if (msg_type == LOAD_STATE) {
+            preview_save_pos = -1;
+        } else if (msg_type == PREVIEW_STATE) {
             struct message_save_state *msg = (void*)buf;
-            load_state_1(msg->id, 0, 0);
-            load_state_2(&core);
+            int new_save_pos = msg->id < 0 ? preview_save_pos - 1 : msg->id > 0 ? preview_save_pos + 1 : SAVE_STATE_ID_AUTO;
+            if (new_save_pos >= -1 && new_save_pos < get_num_saves()) {
+                if (preview_save_pos < 0)
+                    save_state(&core, SAVE_STATE_ID_AUTO, playtime_s, last_frame, shared_mem->frame_data);
+                preview_save_pos = new_save_pos;
+                load_state_1(save_pos_to_id(preview_save_pos), 0, 0);
+                playtime_s = load_state_2(&core);
+            } else {
+                rt_log("save pos out of range %d\n", new_save_pos);
+            }
         } else if (msg_type == SAVE_STATE) {
-            struct message_save_state *msg = (void*)buf;
-            save_state(&core, msg->id, 0, last_frame, shared_mem->frame_data);
+            if (preview_save_pos == -1) {
+                int new_save_pos = new_save_entry();
+                if (new_save_pos != -1) {
+                    save_state(&core, new_save_pos, playtime_s, last_frame, shared_mem->frame_data);
+                }
+            }
+        } else if (msg_type == DELETE_STATE) {
+            rt_log("deleting state %d\n", save_pos_to_id(preview_save_pos));
+            delete_save_entry(preview_save_pos);
+            if (preview_save_pos == get_num_saves()) preview_save_pos--;
         } else if (msg_type == RESET_GAME) {
             core.retro_reset();
         } else {
@@ -836,6 +856,8 @@ int main(int argc, char** argv) {
     }
     int has_state_data = load_state_1(SAVE_STATE_ID_AUTO, last_frame, shared_mem->frame_data);
     rt_log("save preloaded\n");
+    int num_saves = enumerate_saves();
+    rt_log("saves num %d\n", num_saves);
 
     int res = load_core(&core, cname);
     rt_log("CORE LOADED %d\n", res);
@@ -859,9 +881,8 @@ int main(int argc, char** argv) {
         }
         dry_run = 0;
     }
-    int playtime_s = load_state_2(&core);
+    playtime_s = load_state_2(&core);
 
-    int frames = 0;
     int64_t t0 = timestamp();
     int64_t emu_time = 0;
     for(int i = 0; !done; i++) {
@@ -874,7 +895,6 @@ int main(int argc, char** argv) {
         if (play_state) {
             emit_key_events();
             core.retro_run();
-            frames++;
         }
         int64_t frame_time_ms = 1000000 / rsavi.timing.fps;
         int64_t now = timestamp();
@@ -902,13 +922,14 @@ int main(int argc, char** argv) {
                 usage_emu, usage_video, usage_audio);
             audio_reset_count = video_frame_drops = 0;
             emu_time = video_wait = audio_wait = 0;
-            playtime_s += elapsed / 1000000;
+            if (preview_save_pos < 0)
+                playtime_s += elapsed / 1000000;
             t0 += elapsed / 1000000 * 1000000;
         }
     }
     rt_log("core run\n");
 
-    if (frames) save_state(&core, SAVE_STATE_ID_AUTO, playtime_s, last_frame, shared_mem->frame_data);
+    save_state(&core, SAVE_STATE_ID_AUTO, playtime_s, last_frame, shared_mem->frame_data);
 
     core.retro_unload_game();
     rt_log("game unloaded\n");
