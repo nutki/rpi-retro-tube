@@ -1,4 +1,5 @@
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -13,15 +14,27 @@ struct game_state {
         float aspect;
         int32_t state_data_size;
         int32_t screen_data_size;
-        // int64_t save_timestamp_ms
-        // int64_t playtime_ms
-        // playtime (increase in main loop if playtate not paused)
+        // int32_t decompressed_data_size;
+        // int64_t save_timestamp_ms // no, use fstat mtime
+        // int32_t playtime_s (increase in main loop if playtate not paused)
     } header;
-    char screen[1024*1024*10];
-    char state[1024*1024*20];
+    char *screen;
+    char *state;
 } game_state;
-char state_tmp[1024*1024*20];
+char *state_tmp;
+static int screen_capacity, state_capacity, state_tmp_capacity;
 char state_name_prefix[FILENAME_MAX], state_name[FILENAME_MAX + 12];
+
+static void ensure_buffer(char **buffer, int *capacity, int needed) {
+    if (needed <= *capacity) return;
+    if (!*capacity) *capacity = 1024 * 1024;
+    while (*capacity < needed) *capacity *= 2;
+    *buffer = realloc(*buffer, *capacity);
+    if (*buffer) return;
+    rt_log("unable to allocate buffer of %d bytes\n", *capacity);
+    exit(EXIT_FAILURE);
+}
+
 void set_sate_state_name_prefix(const char *prefix) {
     strcpy(state_name_prefix, prefix);
 }
@@ -42,13 +55,15 @@ void save_state(struct retro_core *core, int id, struct video_frame *last_frame,
     game_state.header.fmt = last_frame->fmt;
     game_state.header.screen_data_size = last_frame->h * last_frame->pitch;
     game_state.header.state_data_size = core->retro_serialize_size();
-    rt_log("AH %d\n", game_state.header.state_data_size);
-    int csize = LZ4_compress_default((void *)frame_data, game_state.screen, game_state.header.screen_data_size, sizeof(game_state.screen));
+    ensure_buffer(&game_state.screen, &screen_capacity, LZ4_compressBound(game_state.header.screen_data_size));
+    int csize = LZ4_compress_default((void *)frame_data, game_state.screen, game_state.header.screen_data_size, screen_capacity);
     rt_log("compressed state size %d => %d\n", game_state.header.screen_data_size, csize);
     game_state.header.screen_data_size = csize;
+    ensure_buffer(&state_tmp, &state_tmp_capacity, game_state.header.state_data_size);
     core->retro_serialize(state_tmp, game_state.header.state_data_size);
     rt_log("state serialized (size = %d)\n", game_state.header.state_data_size);
-    int csize2 = LZ4_compress_default(state_tmp, game_state.state, game_state.header.state_data_size, sizeof(game_state.state));
+    ensure_buffer(&game_state.state, &state_capacity, LZ4_compressBound(game_state.header.state_data_size));
+    int csize2 = LZ4_compress_default(state_tmp, game_state.state, game_state.header.state_data_size, state_capacity);
     rt_log("compressed state to %d\n", csize2);
     game_state.header.state_data_size = csize2;
     int fd = open(get_save_state_name(id), O_WRONLY | O_CREAT | O_TRUNC, 0666);
@@ -56,7 +71,6 @@ void save_state(struct retro_core *core, int id, struct video_frame *last_frame,
     write(fd, &game_state.header, sizeof(struct state_header));
     write(fd, game_state.screen, game_state.header.screen_data_size);
     write(fd, game_state.state, game_state.header.state_data_size);
-    rt_log("state written to file %d + %d + %d = %d\n", (int)sizeof(struct state_header), game_state.header.screen_data_size, game_state.header.state_data_size, (int)sizeof(struct state_header) + game_state.header.screen_data_size + game_state.header.state_data_size);
 }
 int load_state_1(int id, struct video_frame *last_frame, uint8_t *frame_data) {
     int fd = open(get_save_state_name(id), O_RDONLY);
@@ -64,8 +78,10 @@ int load_state_1(int id, struct video_frame *last_frame, uint8_t *frame_data) {
     rt_log("state loading start 1\n");
     read(fd, &game_state.header, sizeof(struct state_header));
     if (last_frame) {
+        ensure_buffer(&state_tmp, &state_tmp_capacity, game_state.header.screen_data_size);
+        ensure_buffer(&game_state.screen, &screen_capacity, game_state.header.h * game_state.header.pitch);
         read(fd, state_tmp, game_state.header.screen_data_size);
-        LZ4_decompress_safe(state_tmp, game_state.screen, game_state.header.screen_data_size, sizeof(game_state.screen));
+        LZ4_decompress_safe(state_tmp, game_state.screen, game_state.header.screen_data_size, game_state.header.h * game_state.header.pitch);
 
         rt_log("state loading start 2\n");
         acquire(&last_frame->mutex);
@@ -81,8 +97,16 @@ int load_state_1(int id, struct video_frame *last_frame, uint8_t *frame_data) {
         lseek(fd, game_state.header.screen_data_size, SEEK_CUR);
     }
     rt_log("state loading start 3\n");
+    ensure_buffer(&state_tmp, &state_tmp_capacity, game_state.header.state_data_size);
     read(fd, state_tmp, game_state.header.state_data_size);
-    int dsize2 = LZ4_decompress_safe(state_tmp, game_state.state, game_state.header.state_data_size, sizeof(game_state.state));
+    ensure_buffer(&game_state.state, &state_capacity, game_state.header.state_data_size);
+    int dsize2 = 0;
+    if (game_state.header.state_data_size) for (;;) {
+        dsize2 = LZ4_decompress_safe(state_tmp, game_state.state, game_state.header.state_data_size, state_capacity);
+        if (dsize2 >= 0) break;
+        rt_log("REALLOC!!!!!!!!!!!!!!!! %d\n", state_capacity);
+        ensure_buffer(&game_state.state, &state_capacity, state_capacity * 2);
+    }
     game_state.header.state_data_size = dsize2;
     rt_log("state loaded (size = %d)\n", game_state.header.state_data_size);
     return game_state.header.state_data_size > 0;
