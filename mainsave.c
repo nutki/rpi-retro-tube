@@ -4,6 +4,10 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <string.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <errno.h>
+#include <limits.h>
 #include "main.h"
 #include "lz4.h"
 #include "mainlog.h"
@@ -43,6 +47,95 @@ const char *get_save_state_name(int id) {
     else
         snprintf(state_name, sizeof(state_name) - 1, "%s.%04x.rtube", state_name_prefix, id);
     return state_name;
+}
+#define MAX_SAVES 0x10000
+struct save_entry {
+    int id;
+    time_t mtime;
+} save_list[MAX_SAVES];
+int save_list_size = 0;
+
+static int compare_save_entries(const void *a, const void *b) {
+    const struct save_entry *left = a;
+    const struct save_entry *right = b;
+    if (left->mtime < right->mtime) return -1;
+    if (left->mtime > right->mtime) return 1;
+    return (left->id > right->id) - (left->id < right->id);
+}
+
+void enumerate_saves() {
+    save_list_size = 0;
+
+    const char *slash = strrchr(state_name_prefix, '/');
+    const char *prefix = slash ? slash + 1 : state_name_prefix;
+    char directory[FILENAME_MAX + 1];
+    if (!slash) {
+        strcpy(directory, ".");
+    } else if (slash == state_name_prefix) {
+        strcpy(directory, "/");
+    } else {
+        size_t directory_len = slash - state_name_prefix;
+        memcpy(directory, state_name_prefix, directory_len);
+        directory[directory_len] = '\0';
+    }
+
+    DIR *dir = opendir(directory);
+    if (!dir) return;
+
+    int count = 0;
+    size_t prefix_len = strlen(prefix);
+    struct dirent *entry;
+    while (count < MAX_SAVES && (entry = readdir(dir)) != NULL) {
+        const char *suffix = entry->d_name;
+        if (strncmp(suffix, prefix, prefix_len) != 0 || suffix[prefix_len] != '.')
+            continue;
+        suffix += prefix_len + 1;
+
+        size_t suffix_len = strlen(suffix);
+        if (suffix_len < 10 || suffix_len > 14 ||
+            strcmp(suffix + suffix_len - 6, ".rtube") != 0)
+            continue;
+        size_t id_len = suffix_len - 6;
+        if (id_len < 4 || id_len > 8) continue;
+        char id_text[9];
+        memcpy(id_text, suffix, id_len);
+        id_text[id_len] = '\0';
+        for (size_t i = 0; i < id_len; i++) {
+            if (!((id_text[i] >= '0' && id_text[i] <= '9') ||
+                  (id_text[i] >= 'a' && id_text[i] <= 'f')))
+                break;
+            if (i + 1 == id_len) {
+                errno = 0;
+                char *end;
+                unsigned long value = strtoul(id_text, &end, 16);
+                if (errno || *end || value > INT_MAX) break;
+
+                char expected[16];
+                snprintf(expected, sizeof(expected), "%04lx.rtube", value);
+                if (strcmp(suffix, expected) != 0) break;
+
+                size_t path_len = strlen(directory) + strlen(entry->d_name) + 2;
+                char *path = malloc(path_len);
+                if (!path) {
+                    closedir(dir);
+                    return;
+                }
+                snprintf(path, path_len, "%s/%s", directory, entry->d_name);
+                struct stat st;
+                int regular_file = stat(path, &st) == 0 && S_ISREG(st.st_mode);
+                free(path);
+                if (regular_file) {
+                    save_list[count].id = (int)value;
+                    save_list[count].mtime = st.st_mtime;
+                    count++;
+                }
+            }
+        }
+    }
+    closedir(dir);
+
+    qsort(save_list, count, sizeof(save_list[0]), compare_save_entries);
+    save_list_size = count;
 }
 void save_state(struct retro_core *core, int id, int playtime_s, struct video_frame *last_frame, uint8_t *frame_data) {
     header.aspect = last_frame->aspect;
