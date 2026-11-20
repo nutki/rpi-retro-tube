@@ -102,7 +102,7 @@ struct message_save_state {
 };
 #define MAX_PORTS 4
 struct shared_memory {
-    uint8_t frame_data[720*578*4];
+    uint8_t frame_data[720*578*4*2];
     struct video_frame frame;
     uint8_t keyboard_state[(RETROK_LAST + 7) >> 3];
     int16_t joypad_state[MAX_PORTS][CONTROLS_MAX];
