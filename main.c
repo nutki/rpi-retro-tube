@@ -694,7 +694,7 @@ void read_comm() {
             load_state_2(&core);
         } else if (msg_type == SAVE_STATE) {
             struct message_save_state *msg = (void*)buf;
-            save_state(&core, msg->id, last_frame, shared_mem->frame_data);
+            save_state(&core, msg->id, 0, last_frame, shared_mem->frame_data);
         } else if (msg_type == RESET_GAME) {
             core.retro_reset();
         } else {
@@ -859,7 +859,7 @@ int main(int argc, char** argv) {
         }
         dry_run = 0;
     }
-    load_state_2(&core);
+    int playtime_s = load_state_2(&core);
 
     int frames = 0;
     int64_t t0 = timestamp();
@@ -902,12 +902,13 @@ int main(int argc, char** argv) {
                 usage_emu, usage_video, usage_audio);
             audio_reset_count = video_frame_drops = 0;
             emu_time = video_wait = audio_wait = 0;
+            playtime_s += elapsed / 1000000;
             t0 += elapsed / 1000000 * 1000000;
         }
     }
     rt_log("core run\n");
 
-    if (frames) save_state(&core, SAVE_STATE_ID_AUTO, last_frame, shared_mem->frame_data);
+    if (frames) save_state(&core, SAVE_STATE_ID_AUTO, playtime_s, last_frame, shared_mem->frame_data);
 
     core.retro_unload_game();
     rt_log("game unloaded\n");
