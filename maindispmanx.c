@@ -126,7 +126,7 @@ static int filter_support_logged;
 static int screenX, screenY;
 // static int screenAspectX = 4, screenAspectY = 3;
 static int screenAspectX = 16, screenAspectY = 9;
-static double screenScale = 1.5;
+static double screenScale = 2.5;
 
 static int drm_ioctl(unsigned long request, void *arg) {
   return drmIoctl(drm_fd, request, arg);
@@ -350,10 +350,10 @@ static int get_connector_and_mode(drmModeModeInfoPtr mode,
     if (candidate_crtc) {
       for (int m = 0; m < connector->count_modes; m++) {
         int64_t score = (int64_t)connector->modes[m].hdisplay * connector->modes[m].vdisplay;
-        rt_log("ASPECT bits %08lx (%dx%d), %s\n", (connector->modes[m].flags & DRM_MODE_FLAG_PIC_AR_MASK) >> 19, connector->modes[m].hdisplay, connector->modes[m].vdisplay, connector->modes[m].name);
         if (connector->modes[m].type & DRM_MODE_TYPE_PREFERRED) score += INT64_C(0) << 40;
-        // if (connector->modes[m].hdisplay == 720) score += INT64_C(1) << 40;
+        if (connector->modes[m].vdisplay == 1080) score += INT64_C(1) << 50;
         // if ((connector->modes[m].flags & DRM_MODE_FLAG_PIC_AR_MASK) == DRM_MODE_FLAG_PIC_AR_16_9) score += INT64_C(1) << 39;
+        rt_log("ASPECT bits %08lx (%dx%d), %s score %ld\n", (connector->modes[m].flags & DRM_MODE_FLAG_PIC_AR_MASK) >> 19, connector->modes[m].hdisplay, connector->modes[m].vdisplay, connector->modes[m].name, score);
         if (score > best_score) {
           best_score = score;
           *mode = connector->modes[m];
