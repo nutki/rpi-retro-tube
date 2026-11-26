@@ -34,7 +34,7 @@ int audio_reset_count = 0;
 int64_t audio_wait = 0;
 void alsa_init(int fq) {
     int err;
-    if ((err = snd_pcm_open(&alsa, "default", SND_PCM_STREAM_PLAYBACK, 0)) < 0) {
+    if ((err = snd_pcm_open(&alsa, "default:CARD=Headset", SND_PCM_STREAM_PLAYBACK, 0)) < 0) {
         printf("Playback open error: %s\n", snd_strerror(err));
         exit(EXIT_FAILURE);
     }
@@ -469,7 +469,8 @@ bool retro_environment(unsigned int cmd, void *data) {
     return false;
 } 
 int dry_run;
-struct video_frame *last_frame;
+struct slot_state *current_slot;
+#define last_frame (&current_slot->frame)
 int frame_cnt = 0;
 struct shared_memory *shared_mem;
 int frame_sync;
@@ -514,7 +515,7 @@ void retro_video_refresh(const void *data, unsigned int w, unsigned int h, size_
     last_frame->aspect = par_override ? par_override * w / h : rsavi.geometry.aspect_ratio;
     last_frame->fmt = pixel_format;
     last_frame->id = 1;
-    memcpy(shared_mem->frame_data, data, h * pitch);
+    memcpy(shared_mem->slots[shared_mem->current_slot].frame_data, data, h * pitch);
     release(&last_frame->mutex);
     video_wait += timestamp() - t0;
 }
@@ -670,6 +671,28 @@ void emit_key_events() {
 }
 int playtime_s;
 int preview_save_pos = -1;
+void preload_save_slot(int pos) {
+    int best = 0, best_score = 0;
+    if (pos < -1 || pos >= get_num_saves()) return;
+    for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
+        int slot_pos = shared_mem->slots[i].slot_pos;
+        int score = abs(slot_pos - pos);
+        if (!score) return;
+        if (!best || score > best_score) {
+            best = i;
+            best_score = score;
+        }
+    }
+    load_state_1(pos, &shared_mem->slots[best]);
+    shared_mem->slots[best].slot_pos = pos;
+}
+void set_preview_pos(int new_pos) {
+    preview_save_pos = new_pos;
+    preload_save_slot(new_pos - 2);
+    preload_save_slot(new_pos - 1);
+    preload_save_slot(new_pos + 1);
+    preload_save_slot(new_pos + 2);
+}
 void read_comm() {
     if (comm_socket == -1) return;
     setnonblocking(comm_socket);
@@ -691,15 +714,15 @@ void read_comm() {
             frame_sync = 0;
             rt_log("frame sync OFF\n");
         } else if (msg_type == LOAD_STATE) {
-            preview_save_pos = -1;
+            set_preview_pos(-1);
         } else if (msg_type == PREVIEW_STATE) {
             struct message_save_state *msg = (void*)buf;
             int new_save_pos = msg->id < 0 ? preview_save_pos - 1 : msg->id > 0 ? preview_save_pos + 1 : SAVE_STATE_ID_AUTO;
             if (new_save_pos >= -1 && new_save_pos < get_num_saves()) {
                 if (preview_save_pos < 0)
-                    save_state(&core, SAVE_STATE_ID_AUTO, playtime_s, last_frame, shared_mem->frame_data);
-                preview_save_pos = new_save_pos;
-                load_state_1(save_pos_to_id(preview_save_pos), 0, 0);
+                    save_state(&core, SAVE_STATE_ID_AUTO, playtime_s, last_frame, shared_mem->slots[shared_mem->current_slot].frame_data);
+                set_preview_pos(new_save_pos);
+                load_state_1(preview_save_pos, 0);
                 playtime_s = load_state_2(&core);
             } else {
                 rt_log("save pos out of range %d\n", new_save_pos);
@@ -708,12 +731,17 @@ void read_comm() {
             if (preview_save_pos == -1) {
                 int new_save_pos = new_save_entry();
                 if (new_save_pos != -1) {
-                    save_state(&core, new_save_pos, playtime_s, last_frame, shared_mem->frame_data);
+                    save_state(&core, new_save_pos, playtime_s, last_frame, shared_mem->slots[shared_mem->current_slot].frame_data);
                 }
             }
         } else if (msg_type == DELETE_STATE) {
             rt_log("deleting state %d\n", save_pos_to_id(preview_save_pos));
             delete_save_entry(preview_save_pos);
+            for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
+                struct slot_state *slot = &shared_mem->slots[i];
+                if (slot->slot_pos == preview_save_pos) slot->slot_pos = -100;
+                if (slot->slot_pos > preview_save_pos) slot->slot_pos--;
+            }
             if (preview_save_pos == get_num_saves()) preview_save_pos--;
         } else if (msg_type == RESET_GAME) {
             core.retro_reset();
@@ -819,7 +847,7 @@ int main(int argc, char** argv) {
         int mem_fd = atoi(env_mmapfd);
         shared_mem = mmap(0, SHARED_MEM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, mem_fd, 0);
         if (!shared_mem) return 0;
-        last_frame = &shared_mem->frame;
+        current_slot = &shared_mem->slots[0];
         release(&last_frame->mutex);
     }
     char prname[16] = {0};
@@ -854,7 +882,11 @@ int main(int argc, char** argv) {
         snprintf(tmp, sizeof(tmp) - 1, "./nocontent-%s", argv[1]);
         set_sate_state_name_prefix(tmp);
     }
-    int has_state_data = load_state_1(SAVE_STATE_ID_AUTO, last_frame, shared_mem->frame_data);
+    for (int i = 0; i < MAX_FRAME_SLOTS; i++) {
+        shared_mem->slots[i].slot_pos = -100;
+    }
+    set_preview_pos(-1);
+    int has_state_data = load_state_1(SAVE_STATE_ID_AUTO, &shared_mem->slots[shared_mem->current_slot]);
     rt_log("save preloaded\n");
     int num_saves = enumerate_saves();
     rt_log("saves num %d\n", num_saves);
@@ -929,7 +961,7 @@ int main(int argc, char** argv) {
     }
     rt_log("core run\n");
 
-    save_state(&core, SAVE_STATE_ID_AUTO, playtime_s, last_frame, shared_mem->frame_data);
+    save_state(&core, SAVE_STATE_ID_AUTO, playtime_s, last_frame, shared_mem->slots[shared_mem->current_slot].frame_data);
 
     core.retro_unload_game();
     rt_log("game unloaded\n");

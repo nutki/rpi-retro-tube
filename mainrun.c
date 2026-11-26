@@ -330,13 +330,16 @@ int main() {
         }
         for (int i = 0; i < num_content; i++) if (list[i].worker && list[i].worker->memory) {
             struct core_worker *worker = list[i].worker;
-            struct video_frame *last_frame = &list[i].worker->memory->frame;
+            int slot = list[i].worker->memory->current_slot;
+            struct video_frame *last_frame = &list[i].worker->memory->slots[slot].frame;
             animate_next_frame(&list[i].anim, list[i].gfx_id, list[i].worker);
             acquire(&last_frame->mutex);
             if (last_frame->id == 0) {
+                // TODO use id as age, producer (main) sets to 0, consumer (here) increments, so producer can track
+                // both drops and dups
             //    rt_log("frame dupped\n");
             } else {
-                dispmanx_update_frame(list[i].gfx_id, last_frame, list[i].worker->memory->frame_data);
+                dispmanx_update_frame(list[i].gfx_id, last_frame, list[i].worker->memory->slots[slot].frame_data);
                 // if (worker->last_id + 1 != last_frame->id) {
                 //     rt_log("%d frame(s) dropped\n", last_frame->id - worker->last_id - 1);
                 // }

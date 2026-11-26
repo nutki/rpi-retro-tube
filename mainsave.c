@@ -157,6 +157,8 @@ void save_state(struct retro_core *core, int id, int playtime_s, struct video_fr
     write(fd, &header, sizeof(struct state_header));
     write(fd, screen, header.screen_data_size);
     write(fd, state, header.state_data_size);
+    rt_log("closing save fd\n");
+    close(fd);
     rt_log("state %d saved %d bytes\n", id, header.screen_data_size + header.state_data_size + sizeof(struct state_header) + sizeof(header_magic));
 }
 static int load_state_header(int fd, struct state_header *header) {
@@ -175,12 +177,14 @@ static int load_state_header(int fd, struct state_header *header) {
     read(fd, header, header_size);
     return 1;
 }
-int load_state_1(int id, struct video_frame *last_frame, uint8_t *frame_data) {
+int load_state_1(int pos, struct slot_state *slot) {
+    int id = save_pos_to_id(pos);
     int fd = open(get_save_state_name(id), O_RDONLY);
     if (fd < 0) return 0;
     // rt_log("state loading start 1\n");
     load_state_header(fd, &header);
-    if (last_frame) {
+    if (slot) {
+        struct video_frame *last_frame = &slot->frame;
         ensure_buffer(&state_tmp, &state_tmp_capacity, header.screen_data_size);
         ensure_buffer(&screen, &screen_capacity, header.h * header.pitch);
         read(fd, state_tmp, header.screen_data_size);
@@ -193,7 +197,9 @@ int load_state_1(int id, struct video_frame *last_frame, uint8_t *frame_data) {
         last_frame->aspect = header.aspect;
         last_frame->fmt = header.fmt;
         last_frame->id = 1;
-        memcpy(frame_data, screen, last_frame->h * last_frame->pitch);
+        slot->playtime_s = header.playtime_s;
+        slot->slot_pos = pos;
+        memcpy(slot->frame_data, screen, last_frame->h * last_frame->pitch);
         release(&last_frame->mutex);
     } else {
         lseek(fd, header.screen_data_size, SEEK_CUR);
@@ -203,7 +209,9 @@ int load_state_1(int id, struct video_frame *last_frame, uint8_t *frame_data) {
     read(fd, state_tmp, header.state_data_size);
     ensure_buffer(&state, &state_capacity, header.decompressed_data_size);
     header.state_data_size = LZ4_decompress_safe(state_tmp, state, header.state_data_size, state_capacity);
-    rt_log("state %d loaded (size = %d)\n", id, header.state_data_size);
+    rt_log("closing read fd\n");
+    close(fd);
+    rt_log("state %d(id=%d) loaded (size = %d)\n", pos, id, header.state_data_size);
     return header.state_data_size > 0;
 }
 int load_state_2(struct retro_core *core) {
