@@ -309,6 +309,7 @@ int main() {
         }
         if (ui_controls & UI_FOCUS_CHANGE) {
             if (!ui_focus) {
+                core_message_load_state(list[current_content_idx].worker);
                 for (int i = 0; i < num_content; i++) if (list[i].worker) {
                     core_input_focus(list[i].worker, i == current_content_idx);
                     animate_set_pos(&list[i].anim, (i - current_content_idx) * 667, 0, i == current_content_idx ? 0x200 : 0x155, i == current_content_idx);
@@ -330,8 +331,7 @@ int main() {
         }
         for (int i = 0; i < num_content; i++) if (list[i].worker && list[i].worker->memory) {
             struct core_worker *worker = list[i].worker;
-            int slot = list[i].worker->memory->current_slot;
-            struct video_frame *last_frame = &list[i].worker->memory->slots[slot].frame;
+            struct video_frame *last_frame = &list[i].worker->memory->slots[0].frame;
             animate_next_frame(&list[i].anim, list[i].gfx_id, list[i].worker);
             acquire(&last_frame->mutex);
             if (last_frame->id == 0) {
@@ -339,7 +339,7 @@ int main() {
                 // both drops and dups
             //    rt_log("frame dupped\n");
             } else {
-                dispmanx_update_frame(list[i].gfx_id, last_frame, list[i].worker->memory->slots[slot].frame_data);
+                dispmanx_update_frame(list[i].gfx_id, last_frame, list[i].worker->memory->slots[0].frame_data);
                 // if (worker->last_id + 1 != last_frame->id) {
                 //     rt_log("%d frame(s) dropped\n", last_frame->id - worker->last_id - 1);
                 // }

@@ -76,6 +76,10 @@ int save_pos_to_id(int pos) {
     if (pos < 0 || pos >= save_list_size) return -1;
     return save_list[save_list_size - 1 - pos].id;
 }
+int save_pos_to_timestamp(int pos) {
+    if (pos < 0 || pos >= save_list_size) return -1;
+    return save_list[save_list_size - 1 - pos].mtime;
+}
 
 void delete_save_entry(int pos) {
     if (pos < 0 || pos >= save_list_size) return;
@@ -118,18 +122,23 @@ int enumerate_saves() {
         suffix += prefix_len + 1;
         size_t suffix_len = strlen(suffix);
         if (suffix_len != 10 || strcmp(suffix + 4, ".rtube") != 0) continue;
-        int value = strtol(suffix, 0, 16);
+        char *end = 0;
+        int value = strtol(suffix, &end, 16);
+        if (end != suffix + 4) continue;
         char path[PATH_MAX];
         snprintf(path, PATH_MAX, "%s/%s", directory, entry->d_name);
         struct stat st;
         if (stat(path, &st) || !S_ISREG(st.st_mode)) continue;
         save_list[save_list_size].id = value;
         save_list[save_list_size].mtime = st.st_mtime;
-        rt_log("discovered save %d\n", value);
         save_list_size++;
     }
     closedir(dir);
     qsort(save_list, save_list_size, sizeof(save_list[0]), compare_save_entries);
+    rt_log("Save list:\n");
+    for (int i = 0; i < save_list_size; i++) {
+        rt_log("  %d: %04x (mtime = %ld)\n", i, save_list[i].id, save_list[i].mtime);
+    }
     return save_list_size;
 }
 void save_state(struct retro_core *core, int id, int playtime_s, struct video_frame *last_frame, uint8_t *frame_data) {
@@ -157,7 +166,6 @@ void save_state(struct retro_core *core, int id, int playtime_s, struct video_fr
     write(fd, &header, sizeof(struct state_header));
     write(fd, screen, header.screen_data_size);
     write(fd, state, header.state_data_size);
-    rt_log("closing save fd\n");
     close(fd);
     rt_log("state %d saved %d bytes\n", id, header.screen_data_size + header.state_data_size + sizeof(struct state_header) + sizeof(header_magic));
 }
@@ -177,11 +185,11 @@ static int load_state_header(int fd, struct state_header *header) {
     read(fd, header, header_size);
     return 1;
 }
-int load_state_1(int pos, struct slot_state *slot) {
+int load_state_1(int pos, struct slot_state *slot, int metadata_only) {
     int id = save_pos_to_id(pos);
     int fd = open(get_save_state_name(id), O_RDONLY);
     if (fd < 0) return 0;
-    // rt_log("state loading start 1\n");
+    // rt_log("state loading start 1 %d %d\n", pos, id);
     load_state_header(fd, &header);
     if (slot) {
         struct video_frame *last_frame = &slot->frame;
@@ -198,6 +206,7 @@ int load_state_1(int pos, struct slot_state *slot) {
         last_frame->fmt = header.fmt;
         last_frame->id = 1;
         slot->playtime_s = header.playtime_s;
+        slot->timestamp = save_pos_to_timestamp(pos);
         slot->slot_pos = pos;
         memcpy(slot->frame_data, screen, last_frame->h * last_frame->pitch);
         release(&last_frame->mutex);
@@ -205,13 +214,16 @@ int load_state_1(int pos, struct slot_state *slot) {
         lseek(fd, header.screen_data_size, SEEK_CUR);
     }
     // rt_log("state loading start 3\n");
-    ensure_buffer(&state_tmp, &state_tmp_capacity, header.state_data_size);
-    read(fd, state_tmp, header.state_data_size);
-    ensure_buffer(&state, &state_capacity, header.decompressed_data_size);
-    header.state_data_size = LZ4_decompress_safe(state_tmp, state, header.state_data_size, state_capacity);
-    rt_log("closing read fd\n");
+    if (!metadata_only) {
+        ensure_buffer(&state_tmp, &state_tmp_capacity, header.state_data_size);
+        read(fd, state_tmp, header.state_data_size);
+        ensure_buffer(&state, &state_capacity, header.decompressed_data_size);
+        header.state_data_size = LZ4_decompress_safe(state_tmp, state, header.state_data_size, state_capacity);
+        rt_log("state %d(id=%d) loaded (size = %d)\n", pos, id, header.state_data_size);
+    } else {
+        rt_log("state %d(id=%d) meta loaded\n", pos, id);
+    }
     close(fd);
-    rt_log("state %d(id=%d) loaded (size = %d)\n", pos, id, header.state_data_size);
     return header.state_data_size > 0;
 }
 int load_state_2(struct retro_core *core) {

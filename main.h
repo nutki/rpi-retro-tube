@@ -98,7 +98,7 @@ struct message_save_state {
     int id;
 };
 #define MAX_PORTS 4
-#define MAX_FRAME_SLOTS 5
+#define MAX_FRAME_SLOTS 6
 struct shared_memory {
     struct slot_state {
         uint8_t frame_data[800*600*4];
@@ -107,7 +107,7 @@ struct shared_memory {
         int32_t playtime_s;
         int32_t slot_pos;
     } slots[MAX_FRAME_SLOTS];
-    uint8_t current_slot;
+    uint8_t save_pos;
     uint8_t keyboard_state[(RETROK_LAST + 7) >> 3];
     int16_t joypad_state[MAX_PORTS][CONTROLS_MAX];
 };
