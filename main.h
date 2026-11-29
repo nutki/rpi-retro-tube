@@ -107,7 +107,7 @@ struct shared_memory {
         int32_t playtime_s;
         int32_t slot_pos;
     } slots[MAX_FRAME_SLOTS];
-    uint8_t save_pos;
+    int32_t save_pos;
     uint8_t keyboard_state[(RETROK_LAST + 7) >> 3];
     int16_t joypad_state[MAX_PORTS][CONTROLS_MAX];
 };

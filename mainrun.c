@@ -6,6 +6,7 @@
 #include <signal.h>
 #include <sys/mman.h>
 #include <fcntl.h>
+#include <time.h>
 #include "maininput.h"
 #include "main.h"
 #include "mainlog.h"
@@ -217,6 +218,7 @@ struct video_frame labels_frame = {
     LABELS_W, LABELS_H, LABELS_W * 2, RETRO_PIXEL_FORMAT_RGB565, (float)LABELS_W/LABELS_H
 };
 uint16_t labels_data[LABELS_W * LABELS_H];
+static const char *save_label = "None";
 static int put_pixel_dx, put_pixel_dy;
 void put_pixel(int x, int y, int v) {
     labels_data[x + put_pixel_dx + (y + put_pixel_dy) * LABELS_W] = v ? 0xFFFF : 0;
@@ -226,11 +228,49 @@ void labeltext(int x, int y, int maxy, const char *str) {
     put_pixel_dy = y;
     render_text(str, put_pixel, maxy);
 }
+static void format_playtime(char *out, size_t size, long seconds) {
+    if (seconds < 60) snprintf(out, size, "%lds", seconds);
+    else if (seconds < 3600) snprintf(out, size, "%ldm %lds", seconds / 60, seconds % 60);
+    else snprintf(out, size, "%ldh %ldm", seconds / 3600, (seconds % 3600) / 60);
+}
+static void format_saved_ago(char *out, size_t size, time_t timestamp, time_t now) {
+    time_t age = now - timestamp;
+    if (age < 0) age = 0;
+    if (age < 5) snprintf(out, size, "now");
+    else if (age < 60) snprintf(out, size, "%lds ago", (long)age);
+    else if (age < 3600) snprintf(out, size, "%ldm ago", (long)(age / 60));
+    else if (age < 25 * 3600) snprintf(out, size, "%ldh ago", (long)(age / 3600));
+    else {
+        struct tm saved_tm, now_tm, yesterday_tm;
+        if (!localtime_r(&timestamp, &saved_tm) || !localtime_r(&now, &now_tm)) {
+            out[0] = 0;
+            return;
+        }
+        yesterday_tm = now_tm;
+        yesterday_tm.tm_hour = yesterday_tm.tm_min = yesterday_tm.tm_sec = 0;
+        yesterday_tm.tm_mday--;
+        mktime(&yesterday_tm);
+        if (saved_tm.tm_year == yesterday_tm.tm_year && saved_tm.tm_yday == yesterday_tm.tm_yday)
+            snprintf(out, size, "yesterday");
+        else if (age < 8 * 24 * 3600) {
+            static const char *days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+            snprintf(out, size, "last %s", days[saved_tm.tm_wday]);
+        } else out[0] = 0;
+    }
+}
 int current_content_idx = 0;
-void update_workers() {
+static int label_dirty = 1;
+void update_label() {
+    if (!label_dirty) return;
     memset(labels_data + 85 * LABELS_W, 0, 2 * LABELS_W * VCR_FONT_H);
-    labeltext(0, 85, 640, list[current_content_idx].label);
+    labeltext(0, 85, LABELS_W, list[current_content_idx].label);
+    memset(labels_data + 400 * LABELS_W, 0, 2 * LABELS_W * VCR_FONT_H);
+    labeltext(0, 400, LABELS_W, save_label);
     dispmanx_update_frame(labels, &labels_frame, labels_data);
+    label_dirty = 0;
+}
+void update_workers() {
+    label_dirty = 1;
     for (int i = 0; i < MAX_CONTENT && list[i].core; i++) {
         int diff = i - current_content_idx;
         if (diff >= -1 && diff <= 3) {
@@ -248,6 +288,69 @@ void update_workers() {
                 list[i].gfx_id = 0;
             }
         }
+    }
+}
+static struct {
+    struct frame_element *gfx_id;
+    struct animation anim;
+    int pos;
+} save_elements[5];
+void update_saves(int current_pos, struct content_list *current_elem) {
+    // return;
+
+    for (int i = 0; i < 5; i++) {
+        int diff = save_elements[i].pos - current_pos;
+        if (save_elements[i].gfx_id && (diff < -2 || diff > 2)) {
+            dispmanx_free_element(save_elements[i].gfx_id);
+            save_elements[i].gfx_id = 0;
+            save_elements[i].pos = 0;
+        }
+    }
+
+    for (int i = current_pos - 2; i <= current_pos + 2; i++) {
+        struct frame_element *current = 0;
+        struct animation *anim = 0;
+
+        if (i == current_pos) {
+            current = current_elem->gfx_id;
+            anim = &current_elem->anim;
+        } else {
+            for (int j = 0; j < 5; j++) {
+                if (save_elements[j].gfx_id && save_elements[j].pos == i) {
+                    current = save_elements[j].gfx_id;
+                    anim = &save_elements[j].anim;
+                    break;
+                }
+            }
+            if (!current) {
+                for (int j = 0; j < 5; j++) {
+                    if (!save_elements[j].gfx_id) {
+                        save_elements[j].gfx_id = dispmanx_new_element(11);
+                        save_elements[j].pos = i;
+                        animate_init(&save_elements[j].anim);
+                        current = save_elements[j].gfx_id;
+                        anim = &save_elements[j].anim;
+                        break;
+                    }
+                }
+            }
+            if (current && i != current_pos) {
+                struct shared_memory *sm = current_elem->worker->memory;
+                acquire(&sm->slots[0].frame.mutex);
+                for (int j = 1; j < MAX_FRAME_SLOTS; j++) {
+                    if (sm->slots[j].slot_pos == i) {
+                        rt_log("found save %d in slot %d\n", i, j);
+                        // memset(sm->slots[j].frame_data, 255, 640*480);
+                        rt_log("frame size %dx%d fmt %d\n", sm->slots[j].frame.w, sm->slots[j].frame.h, sm->slots[j].frame.fmt);
+                        // dispmanx_update_frame(current, &sm->slots[j].frame, sm->slots[j].frame_data);
+                        break;
+                    }
+                }
+                release(&sm->slots[0].frame.mutex);
+            }
+        }
+
+        if (current && anim) animate_set_pos(anim, 70 - 250, (i - current_pos) * 160, i == current_pos ? 0xC0 : 0x80, 0);
     }
 }
 static int ff_state = 0;
@@ -279,15 +382,43 @@ int main() {
                 animate_set_pos(&list[i].anim, -180 + (i - current_content_idx) * 250, 0, i == current_content_idx ? 0xC0 : 0x80, 0);
             }
         }
+        if (ui_focus && list[current_content_idx].worker) {
+            struct shared_memory *sm = list[current_content_idx].worker->memory;
+            static char s[80];
+            char updated_save_label[80] = "?";
+            static int last_save_pos = -1;
+            int save_pos = sm->save_pos;
+            if (save_pos < 0) updated_save_label[0] = 0;
+            else for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
+                if (save_pos == sm->slots[i].slot_pos) {
+                    char playtime[32], saved[32], saved_at[24];
+                    time_t timestamp = (time_t)sm->slots[i].timestamp;
+                    time_t now = time(NULL);
+                    struct tm saved_tm;
+                    format_playtime(playtime, sizeof(playtime), sm->slots[i].playtime_s);
+                    format_saved_ago(saved, sizeof(saved), timestamp, now);
+                    if (localtime_r(&timestamp, &saved_tm)) strftime(saved_at, sizeof(saved_at), "%y-%m-%d %H:%M", &saved_tm);
+                    else saved_at[0] = 0;
+                    snprintf(updated_save_label, sizeof(updated_save_label), "S%d, pt %s, %s %s", sm->slots[i].slot_pos, playtime, saved, saved_at);
+                }
+            }
+            if (strcmp(save_label, updated_save_label)) {
+                snprintf(s, sizeof(s), "%s", updated_save_label);
+                save_label = s;
+                label_dirty = 1;
+            }
+            if (last_save_pos != save_pos) {
+                update_saves(save_pos, &list[current_content_idx]);
+                rt_log("update saves %d -> %d\n", last_save_pos, save_pos);
+            }
+            last_save_pos = save_pos;
+        }
+        if (ui_controls & ((1 << RETRO_DEVICE_ID_JOYPAD_UP) | (1 << RETRO_DEVICE_ID_JOYPAD_DOWN))) {
+            core_message_preview_state(list[current_content_idx].worker, ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_UP) ? 1 : -1);
+        }
         if (ui_controls && list[current_content_idx].worker) {
             if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_SELECT)) {
                 core_message(list[current_content_idx].worker, RESET_GAME);
-            }
-            if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_UP)) {
-                core_message_preview_state(list[current_content_idx].worker, 1);
-            }
-            if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_DOWN)) {
-                core_message_preview_state(list[current_content_idx].worker, -1);
             }
             if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_X)) {
                 core_message_delete_state(list[current_content_idx].worker);
@@ -348,6 +479,7 @@ int main() {
             }
             release(&last_frame->mutex);
         }
+        if (ui_focus) update_label();
         dispmanx_show();
     }
     for (int i = 0; i < num_content; i++) if (list[i].worker) {
