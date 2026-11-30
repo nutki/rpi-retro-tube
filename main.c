@@ -671,7 +671,7 @@ void emit_key_events() {
 }
 int playtime_s;
 int preview_save_pos = -1;
-void preload_save_slot(int pos, int current_pos) {
+void preload_save_slot(int pos, int prev_pos) {
     int best = 0, best_score = 0;
     if (pos < -1 || pos >= get_num_saves()) {
         // rt_log("%d out of range no preload\n", pos);
@@ -679,7 +679,7 @@ void preload_save_slot(int pos, int current_pos) {
     }
     for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
         int slot_pos = shared_mem->slots[i].slot_pos;
-        int score = abs(slot_pos - current_pos);
+        int score = abs(slot_pos - preview_save_pos);
         // if (slot_pos == pos) rt_log("%d already loaded no preload\n", pos);
         if (slot_pos == pos) return;
         if (!best || score > best_score) {
@@ -689,17 +689,18 @@ void preload_save_slot(int pos, int current_pos) {
     }
     // rt_log("%d overwriting %d\n", pos, shared_mem->slots[best].slot_pos);
     load_state_1(pos, &shared_mem->slots[best], 1);
-    shared_mem->slots[best].slot_pos = pos;
+    shared_mem->slots[best].slot_prev_pos = prev_pos != -100 ? prev_pos : pos == preview_save_pos ? pos : pos > preview_save_pos ? pos + 2 : pos - 2;
 }
 void set_preview_pos(int new_pos) {
+    for (int i = 1; i < MAX_FRAME_SLOTS; i++) shared_mem->slots[i].slot_prev_pos = shared_mem->slots[i].slot_pos;
     preview_save_pos = new_pos;
     shared_mem->save_pos = new_pos;
     rt_log("NEW POS = %d id = %d\n", new_pos, save_pos_to_id(new_pos));
-    preload_save_slot(new_pos - 2, new_pos);
-    preload_save_slot(new_pos - 1, new_pos);
-    preload_save_slot(new_pos + 0, new_pos);
-    preload_save_slot(new_pos + 1, new_pos);
-    preload_save_slot(new_pos + 2, new_pos);
+    preload_save_slot(new_pos - 2, -100);
+    preload_save_slot(new_pos - 1, -100);
+    preload_save_slot(new_pos + 0, -100);
+    preload_save_slot(new_pos + 1, -100);
+    preload_save_slot(new_pos + 2, -100);
     rt_log("SLOTS: %d %d %d %d %d\n",
         shared_mem->slots[1].slot_pos,
         shared_mem->slots[2].slot_pos,
@@ -707,6 +708,7 @@ void set_preview_pos(int new_pos) {
         shared_mem->slots[4].slot_pos,
         shared_mem->slots[5].slot_pos
     );
+    shared_mem->saves_changed = 1;
 }
 void read_comm() {
     if (comm_socket == -1) return;
@@ -734,8 +736,16 @@ void read_comm() {
             struct message_save_state *msg = (void*)buf;
             int new_save_pos = msg->id < 0 ? preview_save_pos - 1 : msg->id > 0 ? preview_save_pos + 1 : SAVE_STATE_ID_AUTO;
             if (new_save_pos >= -1 && new_save_pos < get_num_saves()) {
-                if (preview_save_pos < 0)
+                if (preview_save_pos == -1) {
                     save_state(&core, SAVE_STATE_ID_AUTO, playtime_s, last_frame, shared_mem->slots[0].frame_data);
+                    for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
+                        struct slot_state *slot = &shared_mem->slots[i];
+                        if (slot->slot_pos == -1) {
+                            // TODO - inefficient loading just saved metadata
+                            load_state_1(SAVE_STATE_ID_AUTO, slot, 1);
+                        };
+                    }
+                }
                 set_preview_pos(new_save_pos);
                 load_state_1(preview_save_pos, 0, 0);
                 playtime_s = load_state_2(&core);
@@ -748,16 +758,41 @@ void read_comm() {
                 if (new_save_pos != -1) {
                     save_state(&core, new_save_pos, playtime_s, last_frame, shared_mem->slots[0].frame_data);
                 }
+                for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
+                    struct slot_state *slot = &shared_mem->slots[i];
+                    slot->slot_prev_pos = slot->slot_pos;
+                    if (slot->slot_pos >= 0) slot->slot_pos++;
+                }
+                int new_pos = -1;
+                preload_save_slot(new_pos - 2, -100);
+                preload_save_slot(new_pos - 1, -100);
+                preload_save_slot(new_pos + 0, -100);
+                preload_save_slot(new_pos + 1, -1);
+                preload_save_slot(new_pos + 2, -100);
+                shared_mem->saves_changed = 1;
             }
-        } else if (msg_type == DELETE_STATE) {
+        } else if (msg_type == DELETE_STATE && preview_save_pos != -1) {
             rt_log("deleting state %d\n", save_pos_to_id(preview_save_pos));
             delete_save_entry(preview_save_pos);
             for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
                 struct slot_state *slot = &shared_mem->slots[i];
+                slot->slot_prev_pos = slot->slot_pos;
                 if (slot->slot_pos == preview_save_pos) slot->slot_pos = -100;
-                if (slot->slot_pos > preview_save_pos) slot->slot_pos--;
+                if (slot->slot_pos > preview_save_pos) {
+                    slot->slot_pos--;
+                }
             }
-            if (preview_save_pos == get_num_saves()) preview_save_pos--;
+            if (preview_save_pos == get_num_saves()) {
+                preview_save_pos--;
+                shared_mem->save_pos--;
+            }
+            int new_pos = preview_save_pos;
+            preload_save_slot(new_pos - 2, -100);
+            preload_save_slot(new_pos - 1, -100);
+            preload_save_slot(new_pos + 0, -100);
+            preload_save_slot(new_pos + 1, -100);
+            preload_save_slot(new_pos + 2, -100);
+            shared_mem->saves_changed = 1;
         } else if (msg_type == RESET_GAME) {
             core.retro_reset();
         } else {
@@ -899,6 +934,7 @@ int main(int argc, char** argv) {
     }
     for (int i = 0; i < MAX_FRAME_SLOTS; i++) {
         shared_mem->slots[i].slot_pos = -100;
+        shared_mem->slots[i].slot_prev_pos = -100;
     }
     int num_saves = enumerate_saves();
     rt_log("saves num %d\n", num_saves);

@@ -105,8 +105,11 @@ struct shared_memory {
         struct video_frame frame;
         int64_t timestamp;
         int32_t playtime_s;
-        int32_t slot_pos;
+        int32_t slot_pos, slot_prev_pos;
+        int32_t slot_id;
     } slots[MAX_FRAME_SLOTS];
+    atomic_flag saves_mutex;
+    int32_t saves_changed;
     int32_t save_pos;
     uint8_t keyboard_state[(RETROK_LAST + 7) >> 3];
     int16_t joypad_state[MAX_PORTS][CONTROLS_MAX];

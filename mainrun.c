@@ -70,7 +70,8 @@ struct core_worker *core_start(char *id, char *content) {
     }
     int m = memfd_create("mmap", 0);
     ftruncate(m, SHARED_MEM_SIZE);
-    void *mem = mmap(0, SHARED_MEM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0);
+    struct shared_memory *mem = mmap(0, SHARED_MEM_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, m, 0);
+    mem->save_pos = -1;
     if (!mem) {
         perror("mmap");
         return NULL;
@@ -290,69 +291,44 @@ void update_workers() {
         }
     }
 }
-static struct {
+static struct se {
     struct frame_element *gfx_id;
     struct animation anim;
-    int pos;
+    int id;
 } save_elements[5];
-void update_saves(int current_pos, struct content_list *current_elem) {
-    // return;
-
-    for (int i = 0; i < 5; i++) {
-        int diff = save_elements[i].pos - current_pos;
-        if (save_elements[i].gfx_id && (diff < -2 || diff > 2)) {
-            dispmanx_free_element(save_elements[i].gfx_id);
-            save_elements[i].gfx_id = 0;
-            save_elements[i].pos = 0;
+void update_saves(int current_pos, int prev_pos, struct content_list *current_elem) {
+    struct shared_memory *sm = current_elem->worker->memory;
+    for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
+        struct se *current = &save_elements[i-1];
+        int diff = current_pos - sm->slots[i].slot_pos;
+        int prev_diff = prev_pos - sm->slots[i].slot_prev_pos;
+        int new_id = sm->slots[i].slot_id;
+        if ((new_id != current->id || sm->slots[i].slot_id == -100) && current->gfx_id) {
+            dispmanx_free_element(current->gfx_id);
+            current->gfx_id = 0;
         }
-    }
-
-    for (int i = current_pos - 2; i <= current_pos + 2; i++) {
-        struct frame_element *current = 0;
-        struct animation *anim = 0;
-
-        if (i == current_pos) {
-            current = current_elem->gfx_id;
-            anim = &current_elem->anim;
-        } else {
-            for (int j = 0; j < 5; j++) {
-                if (save_elements[j].gfx_id && save_elements[j].pos == i) {
-                    current = save_elements[j].gfx_id;
-                    anim = &save_elements[j].anim;
-                    break;
-                }
-            }
-            if (!current) {
-                for (int j = 0; j < 5; j++) {
-                    if (!save_elements[j].gfx_id) {
-                        save_elements[j].gfx_id = dispmanx_new_element(11);
-                        save_elements[j].pos = i;
-                        animate_init(&save_elements[j].anim);
-                        current = save_elements[j].gfx_id;
-                        anim = &save_elements[j].anim;
-                        break;
-                    }
-                }
-            }
-            if (current && i != current_pos) {
-                struct shared_memory *sm = current_elem->worker->memory;
-                acquire(&sm->slots[0].frame.mutex);
-                for (int j = 1; j < MAX_FRAME_SLOTS; j++) {
-                    if (sm->slots[j].slot_pos == i) {
-                        rt_log("found save %d in slot %d\n", i, j);
-                        // memset(sm->slots[j].frame_data, 255, 640*480);
-                        rt_log("frame size %dx%d fmt %d\n", sm->slots[j].frame.w, sm->slots[j].frame.h, sm->slots[j].frame.fmt);
-                        // dispmanx_update_frame(current, &sm->slots[j].frame, sm->slots[j].frame_data);
-                        break;
-                    }
-                }
-                release(&sm->slots[0].frame.mutex);
-            }
+        if (!current->gfx_id) {
+            current->gfx_id = dispmanx_new_element(9);
+            animate_init(&current->anim);
+            current->id = new_id;
         }
-
-        if (current && anim) animate_set_pos(anim, 70 - 250, (i - current_pos) * 160, i == current_pos ? 0xC0 : 0x80, 0);
+        if (current->gfx_id) {
+            acquire(&sm->slots[i].frame.mutex);
+            if (sm->slots[i].frame.id) {
+                // rt_log("frame size %dx%d fmt %d\n", sm->slots[i].frame.w, sm->slots[i].frame.h, sm->slots[i].frame.fmt);
+                dispmanx_update_frame(current->gfx_id, &sm->slots[i].frame, sm->slots[i].frame_data);
+                sm->slots[i].frame.id = 0;
+            }
+            release(&sm->slots[i].frame.mutex);
+        }
+        if (current->gfx_id) {
+            animate_set_pos(&current->anim, 70 - 250, prev_diff * 160, !prev_diff ? 0xC0 : 0x80, 0);
+            animate_set_pos(&current->anim, 70 - 250, diff * 160, !diff ? 0xC0 : 0x80, 0);
+            rt_log("save %d -> %d (%d) pos %d -> %d\n", sm->slots[i].slot_prev_pos, sm->slots[i].slot_pos, sm->slots[i].slot_id, prev_diff, diff);
+        }
     }
 }
+
 static int ff_state = 0;
 int main() {
     rt_log_init(' ');
@@ -371,7 +347,6 @@ int main() {
     for (;!done;) {
         int r = poll_devices();
         int ui_controls = get_ui_controls(r);
-//        if (ui_controls) printf("%04x\n", ui_controls);
         if (ui_controls & ((1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT))) {
             current_content_idx = ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) ? current_content_idx + num_content - 1 : current_content_idx + 1;
             current_content_idx %= num_content;
@@ -382,12 +357,12 @@ int main() {
                 animate_set_pos(&list[i].anim, -180 + (i - current_content_idx) * 250, 0, i == current_content_idx ? 0xC0 : 0x80, 0);
             }
         }
-        if (ui_focus && list[current_content_idx].worker) {
+        if (list[current_content_idx].worker && list[current_content_idx].worker->memory->saves_changed) {
             struct shared_memory *sm = list[current_content_idx].worker->memory;
+            int save_pos = sm->save_pos;
             static char s[80];
             char updated_save_label[80] = "?";
             static int last_save_pos = -1;
-            int save_pos = sm->save_pos;
             if (save_pos < 0) updated_save_label[0] = 0;
             else for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
                 if (save_pos == sm->slots[i].slot_pos) {
@@ -407,11 +382,10 @@ int main() {
                 save_label = s;
                 label_dirty = 1;
             }
-            if (last_save_pos != save_pos) {
-                update_saves(save_pos, &list[current_content_idx]);
-                rt_log("update saves %d -> %d\n", last_save_pos, save_pos);
-            }
+            update_saves(save_pos, last_save_pos, &list[current_content_idx]);
+            rt_log("update saves %d -> %d\n", last_save_pos, save_pos);
             last_save_pos = save_pos;
+            list[current_content_idx].worker->memory->saves_changed = 0;
         }
         if (ui_controls & ((1 << RETRO_DEVICE_ID_JOYPAD_UP) | (1 << RETRO_DEVICE_ID_JOYPAD_DOWN))) {
             core_message_preview_state(list[current_content_idx].worker, ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_UP) ? 1 : -1);
@@ -478,6 +452,9 @@ int main() {
                 last_frame->id = 0;
             }
             release(&last_frame->mutex);
+        }
+        for (int i = 0; i < 5; i++) if(save_elements[i].gfx_id) {
+            animate_next_frame(&save_elements[i].anim, save_elements[i].gfx_id, list[current_content_idx].worker);
         }
         if (ui_focus) update_label();
         dispmanx_show();

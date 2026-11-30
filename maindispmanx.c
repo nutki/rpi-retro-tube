@@ -383,16 +383,6 @@ static int plane_has_format(const struct drm_plane *plane, uint32_t format) {
   return 0;
 }
 
-static int plane_compare(const void *left, const void *right) {
-  const struct drm_plane *a = left;
-  const struct drm_plane *b = right;
-  if (a->type != b->type)
-    return a->type < b->type ? -1 : 1;
-  if (a->zpos != b->zpos)
-    return a->zpos < b->zpos ? -1 : 1;
-  return a->id < b->id ? -1 : a->id > b->id;
-}
-
 static int add_plane_property(struct drm_plane *plane, uint32_t property_id,
                               uint64_t current_value,
                               const char *expected_name, uint32_t *storage) {
@@ -563,7 +553,6 @@ static int enumerate_planes(void) {
     drm_planes[drm_plane_count++] = plane;
   }
   drmModeFreePlaneResources(resources);
-  qsort(drm_planes, drm_plane_count, sizeof(drm_planes[0]), plane_compare);
   if (!drm_plane_count)
     rt_log("no usable DRM planes support this CRTC and RGB frame formats\n");
   else
@@ -661,8 +650,13 @@ static int add_plane_state(struct atomic_request *request,
   int target_h = fe->h;
   int dest_w = apply_zoom(fe, target_w);
   int dest_h = apply_zoom(fe, target_h);
-  if (dest_w <= 0 || dest_h <= 0)
+  if (!dest_w || !dest_h) {
+    rt_log("%dx%d (%d)\n", target_w, target_h, fe->zoom);
+  }
+  if (dest_w < 0 || dest_h < 0) {
+    rt_log("T1\n");
     return 0;
+  }
   int dest_x = (screenX - dest_w) / 2 + fe->x;
   int dest_y = (screenY - dest_h) / 2 + fe->y;
   dest_x *= screenScale;
@@ -969,7 +963,7 @@ static int commit_frame(void) {
       plane_filter = fullscreen ? plane->filter_nearest : plane->filter_default;
     }
     if (!add_plane_state(&request, fe, fe->buffers[buffer_index].fb_id, 1,
-                         plane_filter, plane->zpos))
+                         plane_filter, fe->layer))
       return 0;
     fe->plane_updated = 1;
   }
@@ -1011,7 +1005,11 @@ static int commit_frame(void) {
 void dispmanx_show(void) {
   if (!display_ready)
     return;
-  commit_frame();
+  int i = commit_frame();
+  if (!i) {
+    rt_log("frame commit error %d\n", i);
+    usleep(20000);
+  }
 }
 
 void dispmanx_update_frame(struct frame_element *fe, struct video_frame *frame,

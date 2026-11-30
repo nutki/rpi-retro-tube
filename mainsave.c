@@ -208,6 +208,7 @@ int load_state_1(int pos, struct slot_state *slot, int metadata_only) {
         slot->playtime_s = header.playtime_s;
         slot->timestamp = save_pos_to_timestamp(pos);
         slot->slot_pos = pos;
+        slot->slot_id = id;
         memcpy(slot->frame_data, screen, last_frame->h * last_frame->pitch);
         release(&last_frame->mutex);
     } else {
