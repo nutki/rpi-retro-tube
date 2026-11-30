@@ -106,7 +106,6 @@ struct shared_memory {
         int64_t timestamp;
         int32_t playtime_s;
         int32_t slot_pos, slot_prev_pos;
-        int32_t slot_id;
     } slots[MAX_FRAME_SLOTS];
     atomic_flag saves_mutex;
     int32_t saves_changed;

@@ -294,23 +294,18 @@ void update_workers() {
 static struct se {
     struct frame_element *gfx_id;
     struct animation anim;
-    int id;
 } save_elements[5];
 void update_saves(int current_pos, int prev_pos, struct content_list *current_elem) {
+    static int prev_ui_focus = 1;
     struct shared_memory *sm = current_elem->worker->memory;
     for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
         struct se *current = &save_elements[i-1];
         int diff = current_pos - sm->slots[i].slot_pos;
         int prev_diff = prev_pos - sm->slots[i].slot_prev_pos;
-        int new_id = sm->slots[i].slot_id;
-        if ((new_id != current->id || sm->slots[i].slot_id == -100) && current->gfx_id) {
-            dispmanx_free_element(current->gfx_id);
-            current->gfx_id = 0;
-        }
-        if (!current->gfx_id) {
+        sm->slots[i].slot_prev_pos = sm->slots[i].slot_pos;
+        if (!current->gfx_id && sm->slots[i].slot_pos != -100) {
             current->gfx_id = dispmanx_new_element(9);
             animate_init(&current->anim);
-            current->id = new_id;
         }
         if (current->gfx_id) {
             acquire(&sm->slots[i].frame.mutex);
@@ -322,11 +317,28 @@ void update_saves(int current_pos, int prev_pos, struct content_list *current_el
             release(&sm->slots[i].frame.mutex);
         }
         if (current->gfx_id) {
-            animate_set_pos(&current->anim, 70 - 250, prev_diff * 160, !prev_diff ? 0xC0 : 0x80, 0);
-            animate_set_pos(&current->anim, 70 - 250, diff * 160, !diff ? 0xC0 : 0x80, 0);
-            rt_log("save %d -> %d (%d) pos %d -> %d\n", sm->slots[i].slot_prev_pos, sm->slots[i].slot_pos, sm->slots[i].slot_id, prev_diff, diff);
+            if (!prev_ui_focus)
+                animate_set_pos(&current->anim, 0 * 667, prev_diff * 400, !prev_diff ? 0x200 : 0x155, 0);
+            else
+                animate_set_pos(&current->anim, 70 - 250, prev_diff * 160, !prev_diff ? 0xC0 : 0x80, 0);
+            if (!ui_focus)
+                animate_set_pos(&current->anim, 0 * 667, diff * 400, !diff ? 0x200 : 0x155, 0);
+            else
+                animate_set_pos(&current->anim, 70 - 250, diff * 160, !diff ? 0xC0 : 0x80, 0);
+            rt_log("save %d -> %d pos %d -> %d\n", sm->slots[i].slot_prev_pos, sm->slots[i].slot_pos, prev_diff, diff);
+        }
+        if (!diff) {
+            if (!prev_ui_focus)
+                animate_set_pos(&current_elem->anim, 0 * 667, 0, !prev_diff ? 0x200 : 0x155, 1);
+            else
+                animate_set_pos(&current_elem->anim, 70 - 250, prev_diff * 160, !prev_diff ? 0xC0 : 0x80, 0);
+            if (!ui_focus)
+                animate_set_pos(&current_elem->anim, 0 * 667, 0, !diff ? 0x200 : 0x155, 1);
+            else
+                animate_set_pos(&current_elem->anim, 70 - 250, diff * 160, !diff ? 0xC0 : 0x80, 0);
         }
     }
+    prev_ui_focus = ui_focus;
 }
 
 static int ff_state = 0;
@@ -414,17 +426,22 @@ int main() {
         }
         if (ui_controls & UI_FOCUS_CHANGE) {
             if (!ui_focus) {
-                core_message_load_state(list[current_content_idx].worker);
+                if (list[current_content_idx].worker->memory->save_pos != -1)
+                    core_message_load_state(list[current_content_idx].worker);
                 for (int i = 0; i < num_content; i++) if (list[i].worker) {
                     core_input_focus(list[i].worker, i == current_content_idx);
-                    animate_set_pos(&list[i].anim, (i - current_content_idx) * 667, 0, i == current_content_idx ? 0x200 : 0x155, i == current_content_idx);
+                    if (i != current_content_idx)
+                        animate_set_pos(&list[i].anim, (i - current_content_idx) * 667, 0, i == current_content_idx ? 0x200 : 0x155, i == current_content_idx);
                 }
             } else {
                 for (int i = 0; i < num_content; i++) if (list[i].worker) {
                     core_input_focus(list[i].worker, 0);
+                    if (i != current_content_idx)
                     animate_set_pos(&list[i].anim, -180 + (i - current_content_idx) * 250, 0, i == current_content_idx ? 0xC0 : 0x80, 0);
                 }
             }
+            int save_pos = list[current_content_idx].worker->memory->save_pos;
+            update_saves(save_pos, save_pos, &list[current_content_idx]);
         }
         if ((r & 31) && !ui_focus) {
             struct core_worker *c_focus = list[current_content_idx].worker;
