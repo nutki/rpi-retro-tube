@@ -108,8 +108,15 @@ void core_message_keyboard_data(struct core_worker *core, uint8_t *data) {
     if (data) memcpy(core->memory->keyboard_state, data, sizeof(core->memory->keyboard_state));
     else memset(core->memory->keyboard_state, 0, sizeof(core->memory->keyboard_state));
 }
+static uint16_t gamepad0_button_release_mask;
 void core_message_input_data(struct core_worker *core, int port, int16_t *data) {
-    if (data) memcpy(core->memory->joypad_state[port], data, sizeof(core->memory->joypad_state[port]));
+    if (data && port == 0 && gamepad0_button_release_mask) {
+        int16_t masked_data[CONTROLS_MAX];
+        memcpy(masked_data, data, sizeof(masked_data));
+        masked_data[JOYPAD_BUTTONS] = (int16_t)((uint16_t)masked_data[JOYPAD_BUTTONS] & ~gamepad0_button_release_mask);
+        memcpy(core->memory->joypad_state[port], masked_data, sizeof(masked_data));
+    }
+    else if (data) memcpy(core->memory->joypad_state[port], data, sizeof(core->memory->joypad_state[port]));
     else memset(core->memory->joypad_state[port], 0, sizeof(core->memory->joypad_state[port]));
 }
 void core_message_save_state(struct core_worker *core) {
@@ -142,7 +149,9 @@ void core_input_focus(struct core_worker *core, int on) {
     core_message_keyboard_data(core, on ? get_keyboard_state() : 0);
 }
 static int ui_focus = 1;
+static int deleting = 0;
 #define UI_FOCUS_CHANGE (1<<16)
+static int held_buttons = 0, released_buttons = 0, pressed_buttons = 0;
 int get_ui_controls(int r) {
     static int last_home_state = 0;
     static int last_controls_state = 0;
@@ -157,11 +166,16 @@ int get_ui_controls(int r) {
         ui_focus_change = UI_FOCUS_CHANGE;
     }
     autorepeat_clock = controls_state && controls_state == last_controls_state ? autorepeat_clock + 1 : 0;
-    int pressed_buttons = controls_state & ~last_controls_state;
-    if (autorepeat_clock >= 30 && (autorepeat_clock - 30) % 6 == 0) pressed_buttons = controls_state;
+    pressed_buttons = controls_state & ~last_controls_state;
+    int repeat_pressed_buttons = pressed_buttons;
+    held_buttons = autorepeat_clock == 32 ? controls_state : 0;
+    released_buttons = last_controls_state & ~controls_state;
+    if (autorepeat_clock >= 30 && (autorepeat_clock - 30) % 6 == 0) repeat_pressed_buttons = controls_state;
     last_controls_state = controls_state;
     last_home_state = home_state;
-    return pressed_buttons | ui_focus_change;
+    if (held_buttons & (1<<RETRO_DEVICE_ID_JOYPAD_X)) rt_log("X HELD\n");
+    if (released_buttons  & (1<<RETRO_DEVICE_ID_JOYPAD_X)) rt_log("X RELESED %x\n", released_buttons);
+    return repeat_pressed_buttons | ui_focus_change;
 }
 #define MAX_CONTENT 256
 #define CONTENT_QUEUE_FILE "./.rt.queue"
@@ -297,6 +311,7 @@ static struct se {
 } save_elements[5];
 void update_saves(int current_pos, int prev_pos, struct content_list *current_elem) {
     static int prev_ui_focus = 1;
+    static int prev_deleting = 0;
     struct shared_memory *sm = current_elem->worker->memory;
     for (int i = 1; i < MAX_FRAME_SLOTS; i++) {
         struct se *current = &save_elements[i-1];
@@ -320,25 +335,26 @@ void update_saves(int current_pos, int prev_pos, struct content_list *current_el
             if (!prev_ui_focus)
                 animate_set_pos(&current->anim, 0 * 667, prev_diff * 400, !prev_diff ? 0x200 : 0x155, 0);
             else
-                animate_set_pos(&current->anim, 70 - 250, prev_diff * 160, !prev_diff ? 0xC0 : 0x80, 0);
+                animate_set_pos(&current->anim, 70 - 250, prev_diff * 160, !prev_diff ? prev_deleting ? 1 : 0xC0 : 0x80, 0);
             if (!ui_focus)
                 animate_set_pos(&current->anim, 0 * 667, diff * 400, !diff ? 0x200 : 0x155, 0);
             else
-                animate_set_pos(&current->anim, 70 - 250, diff * 160, !diff ? 0xC0 : 0x80, 0);
+                animate_set_pos(&current->anim, 70 - 250, diff * 160, !diff ? deleting ? 1 : 0xC0 : 0x80, 0);
             rt_log("save %d -> %d pos %d -> %d\n", sm->slots[i].slot_prev_pos, sm->slots[i].slot_pos, prev_diff, diff);
         }
         if (!diff) {
             if (!prev_ui_focus)
                 animate_set_pos(&current_elem->anim, 0 * 667, 0, !prev_diff ? 0x200 : 0x155, 1);
             else
-                animate_set_pos(&current_elem->anim, 70 - 250, prev_diff * 160, !prev_diff ? 0xC0 : 0x80, 0);
+                animate_set_pos(&current_elem->anim, 70 - 250, prev_diff * 160, !prev_diff ? prev_deleting ? 1 : 0xC0 : 0x80, 0);
             if (!ui_focus)
                 animate_set_pos(&current_elem->anim, 0 * 667, 0, !diff ? 0x200 : 0x155, 1);
             else
-                animate_set_pos(&current_elem->anim, 70 - 250, diff * 160, !diff ? 0xC0 : 0x80, 0);
+                animate_set_pos(&current_elem->anim, 70 - 250, diff * 160, !diff ? deleting ? 1 : 0xC0 : 0x80, 0);
         }
     }
     prev_ui_focus = ui_focus;
+    prev_deleting = deleting;
 }
 
 static int ff_state = 0;
@@ -358,6 +374,7 @@ int main() {
     core_message(list[0].worker, START_GAME);
     for (;!done;) {
         int r = poll_devices();
+        gamepad0_button_release_mask &= (uint16_t)get_gamepad_state(0)[JOYPAD_BUTTONS];
         int ui_controls = get_ui_controls(r);
         if (ui_controls & ((1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT))) {
             current_content_idx = ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) ? current_content_idx + num_content - 1 : current_content_idx + 1;
@@ -406,8 +423,12 @@ int main() {
             if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_SELECT)) {
                 core_message(list[current_content_idx].worker, RESET_GAME);
             }
-            if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_X)) {
-                core_message_delete_state(list[current_content_idx].worker);
+            if (pressed_buttons & (1 << RETRO_DEVICE_ID_JOYPAD_X)) {
+                int save_pos = list[current_content_idx].worker->memory->save_pos;
+                if (save_pos >= 0) {
+                    deleting = 1;
+                    update_saves(save_pos, save_pos, &list[current_content_idx]);
+                }
             }
             if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_R)) {
                 core_message_load_state(list[current_content_idx].worker);
@@ -416,11 +437,23 @@ int main() {
                 core_message_save_state(list[current_content_idx].worker);
             }
             if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_R2)) {
-                ff_state = !ff_state;
-                core_message(list[current_content_idx].worker, ff_state ? FF_GAME : START_GAME);
+                // ff_state = !ff_state;
+                // core_message(list[current_content_idx].worker, ff_state ? FF_GAME : START_GAME);
             }
         }
+        if (released_buttons & (1 << RETRO_DEVICE_ID_JOYPAD_X)) {
+            if (deleting) {
+                deleting = 0;
+                int save_pos = list[current_content_idx].worker->memory->save_pos;
+                update_saves(save_pos, save_pos, &list[current_content_idx]);
+            }
+        }
+        if (held_buttons & (1 << RETRO_DEVICE_ID_JOYPAD_X)) {
+            core_message_delete_state(list[current_content_idx].worker);
+            deleting = 0;
+        }
         if (ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_A)) {
+            gamepad0_button_release_mask |= (uint16_t)get_gamepad_state(0)[JOYPAD_BUTTONS];
             ui_controls |= UI_FOCUS_CHANGE;
             ui_focus = 0;
         }
