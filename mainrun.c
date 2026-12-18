@@ -318,13 +318,15 @@ void update_saves(int current_pos, int prev_pos, struct content_list *current_el
         int diff = current_pos - sm->slots[i].slot_pos;
         int prev_diff = prev_pos - sm->slots[i].slot_prev_pos;
         sm->slots[i].slot_prev_pos = sm->slots[i].slot_pos;
+        int fresh_element = 0;
         if (!current->gfx_id && sm->slots[i].slot_pos != -100) {
             current->gfx_id = dispmanx_new_element(9);
+            fresh_element = 1;
             animate_init(&current->anim);
         }
         if (current->gfx_id) {
             acquire(&sm->slots[i].frame.mutex);
-            if (sm->slots[i].frame.id) {
+            if (sm->slots[i].frame.id || (fresh_element && sm->slots[i].frame.w)) {
                 // rt_log("frame size %dx%d fmt %d\n", sm->slots[i].frame.w, sm->slots[i].frame.h, sm->slots[i].frame.fmt);
                 dispmanx_update_frame(current->gfx_id, &sm->slots[i].frame, sm->slots[i].frame_data);
                 sm->slots[i].frame.id = 0;
@@ -356,6 +358,14 @@ void update_saves(int current_pos, int prev_pos, struct content_list *current_el
     prev_ui_focus = ui_focus;
     prev_deleting = deleting;
 }
+// cleanup save display elements for the current content when content changed
+void cleanup_saves(struct content_list *current_elem) {
+    for (int i = 0; i < 5; i++) if(save_elements[i].gfx_id) {
+        dispmanx_free_element(save_elements[i].gfx_id);
+        save_elements[i].gfx_id = 0;
+        animate_init(&save_elements[i].anim);
+    }
+}
 
 static int ff_state = 0;
 int main() {
@@ -379,6 +389,7 @@ int main() {
         if (ui_controls & ((1 << RETRO_DEVICE_ID_JOYPAD_LEFT) | (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT))) {
             current_content_idx = ui_controls & (1 << RETRO_DEVICE_ID_JOYPAD_LEFT) ? current_content_idx + num_content - 1 : current_content_idx + 1;
             current_content_idx %= num_content;
+            cleanup_saves(&list[current_content_idx]);
             update_workers();
             ff_state = 0;
             for (int i = 0; i < num_content; i++) if (list[i].worker) {
