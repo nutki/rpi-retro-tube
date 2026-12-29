@@ -771,6 +771,7 @@ void read_comm() {
                 preload_save_slot(new_pos + 2, -100);
                 shared_mem->saves_changed = 1;
             }
+        } else if (msg_type == DELETE_STATE && preview_save_pos == -1) {
         } else if (msg_type == DELETE_STATE && preview_save_pos != -1) {
             rt_log("deleting state %d\n", save_pos_to_id(preview_save_pos));
             delete_save_entry(preview_save_pos);
